@@ -73,7 +73,7 @@ export default function VoiceBillingApp() {
   const [statusMessage, setStatusMessage] = useState(() => {
     const supported = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
     return supported
-      ? 'Say a product name and price; quantity defaults to 1.'
+      ? 'Say one or more products with prices; quantity defaults to 1. Listening continues until stopped.'
       : 'Speech Recognition is not supported in this browser. Please use Chrome or Edge.';
   });
   const [billItems, setBillItems] = useState([]);
@@ -81,6 +81,7 @@ export default function VoiceBillingApp() {
   const recognitionRef = useRef(null);
   const handleVoiceCommandRef = useRef(null);
   const nextItemId = useRef(1);
+  const processedResultIndex = useRef(0);
 
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -88,24 +89,27 @@ export default function VoiceBillingApp() {
 
     const recognition = new SpeechRecognition();
     recognition.lang = 'en-IN';
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
 
     recognition.onstart = () => {
+      processedResultIndex.current = 0;
       setIsListening(true);
       setStatusMessage('Listening... Speak your command.');
     };
 
     recognition.onresult = (event) => {
       let currentTranscript = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      for (let i = 0; i < event.results.length; i++) {
         currentTranscript += event.results[i][0].transcript;
       }
       setTranscript(currentTranscript);
 
-      // Process only when the user finishes speaking the phrase
-      if (event.results[event.results.length - 1].isFinal) {
-        handleVoiceCommandRef.current(currentTranscript.toLowerCase().trim());
+      for (let i = Math.max(event.resultIndex, processedResultIndex.current); i < event.results.length; i++) {
+        if (event.results[i].isFinal) {
+          handleVoiceCommandRef.current(event.results[i][0].transcript.toLowerCase().trim());
+          processedResultIndex.current = i + 1;
+        }
       }
     };
 
@@ -150,16 +154,37 @@ export default function VoiceBillingApp() {
       return;
     }
 
-    const parsed = parseVoiceCommand(command);
-    if (!parsed || parsed.price < 0 || parsed.quantity <= 0) {
-      setStatusMessage(`Could not understand: "${command}". Say a product name and price, with an optional quantity.`);
+    const commands = command
+      .split(/,(?!\d)|;|\b(?:and then|then|and)\b|மற்றும்/gi)
+      .map((part) => part.trim())
+      .filter(Boolean);
+    let parsedItems = commands.map(parseVoiceCommand);
+    if (
+      parsedItems.some((item) => !item) &&
+      commands.length > 1 &&
+      !/[,;]/.test(command) &&
+      (command.match(/\d+(?:[.,]\d+)?/g) || []).length === 1
+    ) {
+      parsedItems = [parseVoiceCommand(command)];
+    }
+    if (
+      parsedItems.some((item) => !item || item.price < 0 || item.quantity <= 0)
+    ) {
+      setStatusMessage(`Could not understand: "${command}". Say each product with its price, separated by "and" or a pause.`);
       return;
     }
 
-    const item = { ...parsed, qty: parsed.quantity, id: nextItemId.current };
-    nextItemId.current += 1;
-    setBillItems((previousItems) => [...previousItems, item]);
-    setStatusMessage(`Added ${parsed.quantity} × ${parsed.name.toUpperCase()} at ₹${parsed.price.toFixed(2)}`);
+    const items = parsedItems.map((parsed) => {
+      const item = { ...parsed, qty: parsed.quantity, id: nextItemId.current };
+      nextItemId.current += 1;
+      return item;
+    });
+    setBillItems((previousItems) => [...previousItems, ...items]);
+    setStatusMessage(
+      items.length === 1
+        ? `Added ${items[0].qty} × ${items[0].name.toUpperCase()} at ₹${items[0].price.toFixed(2)}`
+        : `Added ${items.length} products to the bill.`
+    );
   }, []);
   useEffect(() => {
     handleVoiceCommandRef.current = handleVoiceCommand;
@@ -180,7 +205,7 @@ export default function VoiceBillingApp() {
   const subtotal = billItems.reduce((sum, item) => sum + item.price * item.qty, 0);
 
   return (
-    <div style={styles.container}>
+    <div className="invoice-container" style={styles.container}>
       <h2 style={styles.header}>Venkatesan Store</h2>
       <div style={{ textAlign: 'end' }}>
       <p>Polagam Rd, kothapatter thoppu, Nagapattinum</p>
@@ -188,7 +213,7 @@ export default function VoiceBillingApp() {
       </div>
 
       {/* Voice Control Panel */}
-      <div style={styles.voiceBox}>
+      <div className="no-print" style={styles.voiceBox}>
         <label style={styles.languageLabel}>
           Speech language:{' '}
           <select
@@ -227,14 +252,14 @@ export default function VoiceBillingApp() {
             <th style={styles.th}>Price</th>
             <th style={styles.th}>Qty</th>
             <th style={styles.th}>Total</th>
-            <th style={styles.th}>Action</th>
+            <th className="print-hidden" style={styles.th}>Action</th>
           </tr>
         </thead>
         <tbody>
           {billItems.length === 0 ? (
             <tr>
               <td colSpan="5" style={styles.emptyRow}>
-                No items added yet. Say "milk price 30" or "add 2 milk at 30".
+                No items added yet. Say "milk price 30 and rice price 50" or "add 2 milk at 30".
               </td>
             </tr>
           ) : (
@@ -245,12 +270,12 @@ export default function VoiceBillingApp() {
                   <td style={styles.td}>{item.name.toUpperCase()}</td>
                   <td style={styles.td}>₹{item.price.toFixed(2)}</td>
                   <td style={styles.td}>
-                    <button onClick={() => updateQty(item.id, -1)} style={styles.qtyBtn}>-</button>
+                    <button className="print-hidden" onClick={() => updateQty(item.id, -1)} style={styles.qtyBtn}>-</button>
                     <span style={{ margin: '0 8px' }}>{item.qty}</span>
-                    <button onClick={() => updateQty(item.id, 1)} style={styles.qtyBtn}>+</button>
+                    <button className="print-hidden" onClick={() => updateQty(item.id, 1)} style={styles.qtyBtn}>+</button>
                   </td>
                   <td style={styles.td}>₹{itemTotal.toFixed(2)}</td>
-                  <td style={styles.td}>
+                  <td className="print-hidden" style={styles.td}>
                     <button
                       type="button"
                       aria-label={`Delete ${item.name}`}
@@ -271,6 +296,7 @@ export default function VoiceBillingApp() {
       <div style={styles.summary}>
         <h3 style={{ margin: '8px 0 0 0' }}>Total: ₹{subtotal.toFixed(2)}</h3>
         <button
+          className="no-print"
           onClick={() => window.print()}
           disabled={billItems.length === 0}
           style={styles.printBtn}
